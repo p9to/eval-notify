@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+set -u
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=../lib/notify.sh
+. "$SCRIPT_DIR/../lib/notify.sh"
+# shellcheck source=../lib/state.sh
+. "$SCRIPT_DIR/../lib/state.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: eval-done [options] [-- command ...]
+
+Run a command and send a desktop notification when it finishes. Without a
+command, report an existing exit status and duration.
+
+Options:
+  --label NAME       Label shown in the notification (default: eval)
+  --status CODE      Existing exit code to report (default: 0)
+  --duration SEC     Existing duration in seconds (default: 0)
+  --state-dir DIR    Directory for last-run.json
+  --no-desktop       Skip notify-send and use terminal output only
+  --quiet            Suppress the terminal line
+  -h, --help         Show this help
+
+Examples:
+  eval-done --label nightly -- ./run-eval.sh
+  eval-done --label weekly --status 1 --duration 840 --no-desktop
+EOF
+}
+
+need_value() {
+  local option=$1
+  local value=${2:-}
+  if [[ -z $value ]]; then
+    printf 'missing value for %s\n' "$option" >&2
+    exit 2
+  fi
+  printf '%s' "$value"
+}
+
+label="eval"
+status=""
+duration=""
+state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/eval-notify"
+quiet=0
+desktop=1
+command_mode=0
+cmd=()
+
+while (($# > 0)); do
+  case "$1" in
+    --label)
+      label=$(need_value "$1" "${2:-}") || exit $?
+      shift 2
+      ;;
+    --status)
+      status=$(need_value "$1" "${2:-}") || exit $?
+      shift 2
+      ;;
+    --duration)
+      duration=$(need_value "$1" "${2:-}") || exit $?
+      shift 2
+      ;;
+    --state-dir)
+      state_dir=$(need_value "$1" "${2:-}") || exit $?
+      shift 2
+      ;;
+    --no-desktop)
+      desktop=0
+      shift
+      ;;
+    --quiet)
+      quiet=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      command_mode=1
+      cmd=("$@")
+      break
+      ;;
+    *)
+      printf 'unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ ! $label =~ ^[A-Za-z0-9._-]+$ ]]; then
+  printf 'label may contain letters, numbers, dots, underscores, and hyphens\n' >&2
+  exit 2
+fi
+
+if [[ -n $status && ! $status =~ ^[0-9]+$ ]]; then
+  printf 'status must be a non-negative integer\n' >&2
+  exit 2
+fi
+
+if [[ -n $duration && ! $duration =~ ^[0-9]+$ ]]; then
+  printf 'duration must be a non-negative integer\n' >&2
+  exit 2
+fi
+
+if [[ $command_mode == "1" ]]; then
+  if ((${#cmd[@]} == 0)); then
+    printf 'no command supplied after --\n' >&2
+    exit 2
+  fi
+  started=$(date +%s)
+  "${cmd[@]}"
+  status=$?
+  finished=$(date +%s)
+  duration=$((finished - started))
+else
+  status=${status:-0}
+  duration=${duration:-0}
+fi
+
+timestamp=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+if ! write_state "$state_dir" "$label" "$status" "$duration" "$timestamp"; then
+  printf 'warning: could not write state file under %s\n' "$state_dir" >&2
+fi
+
+notify_all "$label" "$status" "$duration" "$quiet" "$desktop"
+
+if [[ $command_mode == "1" ]]; then
+  exit "$status"
+fi
+exit 0
